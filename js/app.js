@@ -160,7 +160,7 @@
 
   /* ---------- 状态与路由 ----------
    * #home  #box/3  #box/3/1a  #box/lit/Luhmann1981  #inbox  #index */
-  var S = { view: 'home', box: null, sel: null, editing: null, trail: [], anim: null, lastBox: null };
+  var S = { view: 'home', box: null, sel: null, editing: null, trail: [], anim: null, lastBox: null, closing: null };
   var app = document.getElementById('app'), page, acEl = null;
 
   function readRoute() {
@@ -190,6 +190,7 @@
     o = o || {};
     return guard().then(function (ok) {
       if (!ok) return false;
+      S.closing = t.view === 'home' && S.view !== 'home' ? (S.view === 'box' ? S.box : S.view) : null; /* 回柜子时把刚才那只抽屉推回去 */
       S.editing = null; S.view = t.view; S.box = t.box || null; S.sel = t.sel || null; S.anim = o.anim || null;
       if (t.view !== 'box') S.trail = [];
       else if (o.trail) { S.trail.push(o.trail); if (S.trail.length > 30) S.trail.shift(); }
@@ -199,7 +200,7 @@
     });
   }
   function goHome() { nav({ view: 'home' }); }
-  function openBox(b) { nav({ view: 'box', box: b }); }
+  function openBox(b) { nav({ view: 'box', box: b }, { anim: 'open' }); }
   /* o.jump：顺着卡片上写的地址跳过去，记下从哪儿来，好再回去 */
   function openCard(id, o) {
     o = o || {};
@@ -479,44 +480,53 @@
     page.scrollTop = 0;
     var act = page.querySelector('.tab.active');
     if (act) act.scrollIntoView({ block: 'nearest', inline: 'center' });
-    S.anim = null;
+    S.anim = null; S.closing = null;
   }
   function crumb(label, run) { return h('button', { class: 'crumb', onclick: run }, ico('back', 16, 2), h('span', null, label)); }
 
   /* ---------- 卡片柜 ---------- */
-  function edges(n) {
-    var out = [], k = Math.min(n, 5);
-    for (var i = 0; i < k; i++) out.push(h('i', { class: 'bt-edge', style: 'left:' + (16 + i * 9) + 'px;right:' + (16 + (k - 1 - i) * 9) + 'px;height:' + (26 + i * 5) + 'px' }));
-    return out;
+  var pulling = false;
+  /* 先把抽屉拉出来，再进去看 */
+  function pull(slot, run) {
+    if (pulling) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { run(); return; }
+    pulling = true;
+    slot.classList.add('pulling');
+    setTimeout(function () { pulling = false; run(); }, 460);
   }
-  function boxTile(o) {
-    return h('button', { class: 'boxtile', onclick: o.run },
-      h('div', { class: 'bt-well' }, o.icon ? h('div', { class: 'bt-ico' }, ico(o.icon, 24, 1.5)) : edges(o.count)),
-      h('div', { class: 'bt-body' },
-        h('div', { class: 'bt-row' }, o.no ? h('span', { class: 'bt-no mono' }, o.no) : null, h('span', { class: 'bt-name' }, o.name)),
-        o.desc ? h('div', { class: 'bt-desc' }, o.desc) : null,
-        h('div', { class: 'bt-count' + (o.warn ? ' status' : '') }, o.meta)));
+  function plate(no, name) {
+    return h('span', { class: 'plate' }, h('span', { class: 'plate-in' },
+      no ? h('span', { class: 'plate-no mono' }, no) : null, h('span', { class: 'plate-name' }, name)));
+  }
+  function drawer(o) {
+    var slot = h('div', { class: 'slot' + (S.closing === o.key ? ' closing' : '') });
+    add(slot, h('div', { class: 'drawer' },
+      h('div', { class: 'dr-in' + (o.count ? '' : ' none') }),
+      h('button', { class: 'dr-face', title: o.desc || null, 'aria-label': (o.no ? o.no + ' 号抽屉 ' : '') + o.name + '，' + o.meta, onclick: function () { pull(slot, o.run); } },
+        plate(o.no, o.name), h('span', { class: 'pull' }), h('span', { class: 'dr-meta' + (o.warn ? ' warn' : '') }, o.meta))));
+    return slot;
   }
   function homePage() {
     var total = derived().all.length;
-    var tiles = boxList().map(function (b) {
+    var slots = boxList().map(function (b) {
       var n = cardsIn(b).length;
-      return boxTile({ no: b, name: db.boxes[b].name, desc: db.boxes[b].desc, count: n, meta: n ? n + ' 张卡片' : '空盒子', run: function () { openBox(b); } });
+      return drawer({ key: b, no: b, name: db.boxes[b].name, desc: db.boxes[b].desc, count: n, meta: n ? n + ' 张卡片' : '空抽屉', run: function () { openBox(b); } });
     });
-    tiles.push(h('button', { class: 'boxtile new', onclick: function () { boxDialog(); } }, ico('plus', 22, 1.75), '新盒子'));
+    slots.push(h('button', { class: 'slot-new', onclick: function () { boxDialog(); } }, ico('plus', 22, 1.75), '新盒子'));
     var litN = cardsIn(LIT).length, kwN = Object.keys(db.index).length, fl = db.fleeting.length;
     var stale = db.fleeting.some(function (f) { return daysAgo(f.created) >= 2; });
     return h('div', { class: 'page-in' },
       h('div', { class: 'page-head' },
         h('div', null, h('h1', { class: 'page-title' }, '卡片柜'),
-          h('p', { class: 'page-desc' }, '每个盒子放一个主题，打开盒子就能一张一张地翻卡片。卡片上写着别的卡片的地址，点一下就跳过去。')),
+          h('p', { class: 'page-desc' }, '每只抽屉是一个盒子，放一个主题。拉开抽屉就能一张一张地翻卡片；卡片上写着别的卡片的地址，点一下就跳过去。')),
         total ? h('button', { class: 'btn', onclick: wander }, ico('shuffle', 15), '随手抽一张') : null),
-      h('div', { class: 'boxes' }, tiles),
-      h('div', { class: 'sec-title' }, '柜子旁边'),
-      h('div', { class: 'boxes' },
-        boxTile({ name: '文献盒', desc: '读过的东西和出处', count: litN, meta: litN ? litN + ' 张卡片' : '空盒子', run: function () { openBox(LIT); } }),
-        boxTile({ name: '关键词索引', desc: '从一个词找到入口卡片', icon: 'list', meta: kwN + ' 个关键词', run: function () { nav({ view: 'index' }); } }),
-        boxTile({ name: '闪念', desc: '随手记下，尽快处理', icon: 'zap', meta: fl ? fl + ' 条待处理' : '已清空', warn: stale, run: function () { nav({ view: 'inbox' }); } })));
+      h('div', { class: 'cabinet' },
+        h('div', { class: 'cab-grid' }, slots),
+        h('div', { class: 'cab-shelf' }),
+        h('div', { class: 'cab-grid' },
+          drawer({ key: LIT, name: '文献盒', desc: '读过的东西和出处', count: litN, meta: litN ? litN + ' 张卡片' : '空抽屉', run: function () { openBox(LIT); } }),
+          drawer({ key: 'index', name: '关键词索引', desc: '从一个词找到入口卡片', count: kwN, meta: kwN + ' 个关键词', run: function () { nav({ view: 'index' }); } }),
+          drawer({ key: 'inbox', name: '闪念', desc: '随手记下，尽快处理', count: fl, meta: fl ? fl + ' 条待处理' : '已清空', warn: stale, run: function () { nav({ view: 'inbox' }); } }))));
   }
   function wander() {
     var pool = derived().all.filter(function (c) { return c.box !== LIT && c.id !== S.sel; });
@@ -579,14 +589,16 @@
         ]);
       } }, ico('more', 18)));
 
-    var rail = list.length ? h('div', { class: 'rail', role: 'tablist', 'aria-label': '盒子里的卡片' }, list.map(function (c, k) {
-      var on = c === cur;
-      return h('button', {
-        class: 'tab' + (on ? ' active' : ''), role: 'tab', 'aria-selected': String(on), title: c.id + ' ' + (c.title || ''),
-        style: isLit ? null : 'margin-top:' + Math.min(Z.depth(seqOf(c)), 4) * 5 + 'px',
-        onclick: function () { if (!on) openCard(c.id, { anim: i < 0 ? 'jump' : k > i ? 'next' : 'prev' }); }
-      }, h('span', { class: 'tab-id mono' }, isLit ? c.id : seqOf(c)), h('span', { class: 'tab-title' }, c.title || '无标题'));
-    })) : null;
+    var rail = h('div', { class: 'tray' + (S.anim === 'open' ? ' opening' : '') },
+      h('div', { class: 'tray-front' }, plate(isLit ? null : b, isLit ? '文献' : boxName(b)), h('span', { class: 'pull' })),
+      h('div', { class: 'rail', role: 'tablist', 'aria-label': '抽屉里的卡片' }, list.length ? list.map(function (c, k) {
+        var on = c === cur;
+        return h('button', {
+          class: 'tab' + (on ? ' active' : ''), role: 'tab', 'aria-selected': String(on), title: c.id + ' ' + (c.title || ''),
+          style: isLit ? null : 'margin-top:' + Math.min(Z.depth(seqOf(c)), 4) * 5 + 'px',
+          onclick: function () { if (!on) openCard(c.id, { anim: i < 0 ? 'jump' : k > i ? 'next' : 'prev' }); }
+        }, h('span', { class: 'tab-id mono' }, isLit ? c.id : seqOf(c)), h('span', { class: 'tab-title' }, c.title || '无标题'));
+      }) : h('div', { class: 'rail-empty' }, '抽屉是空的')));
 
     var paper = h('article', { class: 'paper' + (list.length > 1 && !E ? ' stacked' : '') + (S.anim ? ' a-' + S.anim : '') });
     if (E) editorView(paper);
